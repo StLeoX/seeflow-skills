@@ -14,10 +14,17 @@ Query and analyze container observability metrics collected by Seeflow Agent —
 
 ## What Seeflow Agent Collects
 
-Seeflow Agent uses eBPF to observe every container in a K8s cluster without code instrumentation. Data flows:
+Seeflow Agent uses eBPF to observe every container in a K8s cluster without code instrumentation.
 
-```
-eBPF probes → Seeflow Agent (/metrics) → Prometheus Remote Write → Prometheus
+```mermaid
+graph LR
+    subgraph K8S["K8s Cluster"]
+        C["Containers<br/>"] --> eBPF["eBPF Probes<br/>CPU/Mem/L4/L7/JVM"]
+        eBPF --> SA["Seeflow Agent<br/>(DaemonSet)"]
+    end
+    SA -->|"remote write"| P["Prometheus"]
+    P -->|"HTTP API"| MCP["Prometheus<br/>MCP Server"]
+    MCP -->|"6 MCP Tools"| Skill["seeflow<br/>metrics-skill"]
 ```
 
 **Key differentiator from cAdvisor/KSM**: Seeflow captures L7 protocol-level metrics (HTTP, Postgres, Redis, MySQL, Kafka, MongoDB, etc.) and runtime internals (JVM GC, Python GIL) via kernel probes — no sidecar, no code change.
@@ -102,6 +109,21 @@ Execute PromQL queries. Present results with **context** — raw numbers mean no
 3. **Whether it's normal or problematic** (thresholds)
 4. **Link to Prometheus UI** (the MCP server returns `links` in results — share them)
 
+```mermaid
+flowchart TD
+    START(["👤 Question"]) --> S1["🔍 Map to category"]
+    S1 --> S2["📋 list_metrics(filter)"]
+    S2 -->|"present"| S3["ℹ️ get_metadata()"]
+    S2 -->|"absent"| WHY["Explain limitation"]
+    S3 --> S4["📊 execute_query()"]
+    S4 -->|"meaningful"| DONE["✅ Analysis + link"]
+    S4 -->|"empty"| FIX["Troubleshoot raw/labels/window"]
+    FIX --> S2
+
+    style START fill:#e0f7fa,stroke:#00bcd4
+    style DONE fill:#e8f5e9,stroke:#4caf50
+```
+
 ## Metric Reference
 
 Full metric catalog: read `references/metrics-catalog.md` for the complete listing.
@@ -165,6 +187,29 @@ Full metric catalog: read `references/metrics-catalog.md` for the complete listi
 - `node_net_*` — network interface stats
 
 ## Common Analysis Recipes
+
+Quick navigation — which recipe to use:
+
+```mermaid
+flowchart LR
+    Q["❓ Problem?"] --> CPU["CPU slow?"]
+    Q --> MEM["Memory high?"]
+    Q --> NET["Network errors?"]
+    Q --> DB["DB slow?"]
+    Q --> GC["Java GC?"]
+    Q --> OPS["What's running?"]
+
+    CPU --> R1["① CPU %"]
+    CPU --> R2["② Throttling"]
+    MEM --> R3["③ OOM Risk"]
+    MEM --> R8["⑧ Top Mem"]
+    NET --> R5["⑤ TCP/Retrans"]
+    DB --> R4["④ DB Latency"]
+    GC --> R6["⑥ JVM GC"]
+    OPS --> R9["⑨ App Discovery"]
+
+    style Q fill:#263238,stroke:#546e7a,color:#fff
+```
 
 ### 1. CPU Usage Percentage
 
