@@ -21,17 +21,22 @@ Complete reference of all metrics exported by Seeflow Agent (job=`seeflow-agent`
 
 ## Common Labels
 
-All container metrics carry these Kubernetes-identifying labels (exact label set varies; Prometheus `{__name__}` expansion applies):
+All Seeflow metrics carry these identifying labels. K8s identity is encoded in `container_id` rather than separate `namespace`/`pod`/`container` labels.
 
 | Label | Type | Description |
 |---|---|---|
-| `container` | string | Container name (typically pod name) |
-| `pod` | string | Kubernetes pod name |
-| `namespace` | string | Kubernetes namespace |
-| `image` | string | Container image reference |
-| `node` | string | Kubernetes node name |
+| `container_id` | string | Full container path: `/k8s/<namespace>/<pod>/<container>` or `/docker/<name>` |
+| `image` | string | Container image SHA (on `container_info` only) |
+| `instance` | string | Prometheus scrape target (node hostname) |
+| `job` | string | Always `seeflow-agent` |
 | `machine_id` | string | Unique host machine ID |
 | `system_uuid` | string | System UUID from DMI |
+
+> **Parsing K8s identity from `container_id`**: Use PromQL `label_replace()` to extract namespace/pod/container:
+> ```promql
+> label_replace(metric, "namespace", "$1", "container_id", "/k8s/([^/]+)/.*")
+> label_replace(metric, "pod", "$1", "container_id", "/k8s/[^/]+/([^/]+)/.*")
+> ```
 
 ---
 
@@ -50,12 +55,17 @@ All container metrics carry these Kubernetes-identifying labels (exact label set
 | `node_resources_memory_cached_bytes` | Gauge | — | Page cache usage |
 | `node_resources_disk_reads_total` | Counter | `device` | Disk read operations |
 | `node_resources_disk_writes_total` | Counter | `device` | Disk write operations |
-| `node_net_receive_packets_total` | Counter | `device` | Received packets |
-| `node_net_transmit_packets_total` | Counter | `device` | Transmitted packets |
-| `node_net_receive_drops_total` | Counter | `device` | RX drops |
-| `node_net_transmit_drops_total` | Counter | `device` | TX drops |
-| `node_net_receive_errs_total` | Counter | `device` | RX errors |
-| `node_net_transmit_errs_total` | Counter | `device` | TX errors |
+| `node_resources_disk_read_bytes_total` | Counter | `device` | Bytes read from disk |
+| `node_resources_disk_written_bytes_total` | Counter | `device` | Bytes written to disk |
+| `node_resources_disk_read_time_seconds_total` | Counter | `device` | Time spent reading |
+| `node_resources_disk_write_time_seconds_total` | Counter | `device` | Time spent writing |
+| `node_resources_disk_io_time_seconds_total` | Counter | `device` | Total I/O time |
+| `node_net_interface_ip` | Gauge | `device` | Interface IP address |
+| `node_net_interface_up` | Gauge (0/1) | `device` | Interface up status |
+| `node_net_received_bytes_total` | Counter | `device` | Bytes received |
+| `node_net_transmitted_bytes_total` | Counter | `device` | Bytes transmitted |
+| `node_net_received_packets_total` | Counter | `device` | Packets received |
+| `node_net_transmitted_packets_total` | Counter | `device` | Packets transmitted |
 
 ### Typical Queries
 
@@ -66,8 +76,8 @@ rate(node_resources_cpu_usage_seconds_total{mode="user"}[5m])
 # Memory usage %
 100 * (1 - node_resources_memory_available_bytes / node_resources_memory_total_bytes)
 
-# Network drops rate
-rate(node_net_receive_drops_total[5m])
+# Network throughput per interface
+rate(node_net_received_bytes_total[5m])
 ```
 
 ---
@@ -76,7 +86,7 @@ rate(node_net_receive_drops_total[5m])
 
 | Metric Name | Type | Labels | Description |
 |---|---|---|---|
-| `container_info` | Gauge (1) | `image`, `systemd_triggered_by` | Container identity metadata |
+| `container_info` | Gauge (1) | `image` | Container identity metadata (image SHA) |
 | `container_restarts_total` | Counter | — | Times the container restarted |
 
 ### Typical Queries
@@ -204,7 +214,7 @@ rate(container_resources_disk_reads_total[5m])
 | `container_net_tcp_connection_time_seconds_total` | Counter | `destination`, `actual_destination` | Time spent establishing connections |
 | `container_net_tcp_active_connections` | Gauge | `destination`, `actual_destination` | Currently active outbound connections |
 | `container_net_tcp_retransmits_total` | Counter | `destination`, `actual_destination` | TCP segments retransmitted |
-| `container_net_latency_seconds` | Gauge | `destination_ip` | Round-trip time to remote IP |
+| `container_net_latency_seconds` | Gauge | `destination_ip` | Round-trip time to remote IP. **Conditional** — only present when Seeflow actively measures RTT |
 | `container_net_tcp_bytes_sent_total` | Counter | `destination`, `actual_destination` | Bytes sent |
 | `container_net_tcp_bytes_received_total` | Counter | `destination`, `actual_destination` | Bytes received |
 
@@ -242,6 +252,8 @@ container_net_latency_seconds
 ---
 
 ## L7 Protocol Metrics
+
+> **⚠️ Conditional**: These metrics are only present when Seeflow's eBPF probes successfully decode L7 protocol traffic. If containers use TLS, the probes cannot decode the protocol and metrics will be absent. Always check availability with `list_metrics` before querying.
 
 Seeflow's eBPF probes decode application-layer protocols. Each protocol has a **request/query count** (Counter) and a **latency histogram** (Histogram) where applicable.
 
@@ -387,6 +399,8 @@ rate(container_jvm_safepoint_sync_time_seconds[5m])
 
 ## Python Metrics
 
+> **⚠️ Conditional**: Only present when Seeflow detects Python processes with detectable GIL activity.
+
 | Metric Name | Type | Labels | Description |
 |---|---|---|---|
 | `container_python_thread_lock_wait_time_seconds` | Counter | — | Time waiting for GIL (Global Interpreter Lock) |
@@ -404,6 +418,8 @@ rate(container_python_thread_lock_wait_time_seconds[5m])
 ---
 
 ## Log Metrics
+
+> **⚠️ Conditional**: Only present when Seeflow's log pattern extraction is enabled and containers produce recognizable log output.
 
 | Metric Name | Type | Labels | Description |
 |---|---|---|---|
@@ -431,7 +447,7 @@ sum by (pattern_hash, sample) (
 | Metric Name | Type | Labels | Description |
 |---|---|---|---|
 | `container_application_type` | Gauge (1) | `application_type` (e.g., postgres, mysql, java, python, memcached, nginx) | Detected application type |
-| `ip_to_fqdn` | Gauge (1) | `ip`, `fqdn` | DNS resolution mapping (IP → hostname) |
+| `ip_to_fqdn` | Gauge (1) | `ip`, `fqdn` | DNS resolution mapping (IP → hostname). **Conditional** |
 
 ### Interpretation Guide
 

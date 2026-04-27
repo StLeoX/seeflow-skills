@@ -73,20 +73,25 @@ Common filter patterns:
 Use `get_metric_metadata(metric="<name>")` to discover label dimensions. Common Seeflow labels:
 
 | Label | Meaning | Example |
-|---|---|---|
-| `container` | Container name | `nginx-7b8f9c6d5-x2k3j` |
-| `pod` | K8s pod name | `nginx-7b8f9c6d5-x2k3j` |
-| `namespace` | K8s namespace | `production` |
-| `image` | Container image | `nginx:1.25` |
-| `node` | K8s node name | `worker-3` |
-| `machine_id` | Host machine ID | `abc123...` |
-| `destination` | Remote IP:port | `10.0.1.5:5432` |
-| `actual_destination` | Resolved IP:port | `postgres-svc:5432` |
-| `application_type` | Detected runtime | `postgres`, `java`, `python` |
+|---|---|---|---|
+| `container_id` | Full container path: `/k8s/<ns>/<pod>/<container>` or `/docker/<name>` | `/k8s/production/nginx-x2k3j/nginx` |
+| `image` | Container image SHA (on `container_info`) | `sha256:48c5e81c...` |
+| `instance` | Prometheus scrape target (hostname) | `tcse-v100-01` |
+| `job` | Always `seeflow-agent` | `seeflow-agent` |
+| `machine_id` | Host machine ID | `d3d1c822...` |
+| `system_uuid` | System UUID from DMI | `16e03ef0-dac3-...` |
+| `destination` | Remote IP:port (pre-redirect) | `10.96.1.222:9090` |
+| `actual_destination` | Resolved IP:port (post-redirect) | `10.0.0.7:9090` |
+| `application_type` | Detected runtime | `java`, `mysql`, `python` |
 | `mount_point` | Volume mount path | `/data` |
 | `device` | Disk device | `/dev/sda1` |
-| `jvm` | JVM instance ID | `12345@hostname` |
-| `gc` | GC collector name | `G1 Young Generation` |
+| `jvm` | JVM command line / jar path | `/app/service-1.0.jar` |
+| `gc` | GC collector name | `G1 Young Generation`, `MSC`, `PSScavenge` |
+
+> **Parsing K8s identity**: Use `label_replace()` to extract namespace/pod from `container_id`:
+> ```promql
+> label_replace(metric, "namespace", "$1", "container_id", "/k8s/([^/]+)/.*")
+> ```
 
 ### Step 4: Query and Analyze
 
@@ -166,7 +171,7 @@ Full metric catalog: read `references/metrics-catalog.md` for the complete listi
 ```promql
 # Per-container CPU usage as % of limit
 100 * rate(container_resources_cpu_usage_seconds_total[5m])
-  / on(container) container_resources_cpu_limit_cores
+  / on(container_id) container_resources_cpu_limit_cores
 
 # Without limits, use node cores
 100 * rate(container_resources_cpu_usage_seconds_total[5m])
@@ -283,7 +288,40 @@ topk(10,
   rate(container_log_messages_total[5m]))
 ```
 
-**Interpretation**: Use `sample` label to see the log message pattern. Spikes in ERROR level = investigate.
+**Interpretation**: Use `sample` label to see the log message pattern. Spikes in ERROR level = indicate investigation needed.
+
+## Conditional Metrics
+
+Some metrics depend on eBPF probe capabilities and may be absent from live data. Always check availability before querying:
+
+| Category | Conditional metrics | Required condition |
+|---|---|---|
+| L7 Protocols | `container_http_*`, `container_postgres_*`, `container_redis_*`, `container_mysql_*`, `container_mongo_*`, `container_kafka_*`, `container_cassandra_*`, `container_rabbitmq_*`, `container_nats_*`, `container_dubbo_*`, `container_dns_*` | eBPF must decode the protocol (TLS-encrypted traffic cannot be decoded) |
+| Network RTT | `container_net_latency_seconds` | Seeflow must actively probe RTT |
+| DNS mapping | `ip_to_fqdn` | DNS requests must be observed |
+| Log patterns | `container_log_messages_total` | Log pattern extraction enabled |
+| Python GIL | `container_python_thread_lock_wait_time_seconds` | Python perf events available |
+
+**How to check**: Use `list_metrics(filter_pattern="<prefix>")` before querying. If the metric is absent, explain to the user why it might be unavailable.
+
+## Troubleshooting Empty Results
+
+When a query returns empty, don't assume the metric is missing. Common causes:
+
+1. **Zero-value counter with `> 0` filter**: Counters like `container_resources_disk_delay_seconds_total` may have value 0. `rate(metric[5m]) > 0` returns empty. Solution: query raw value first:
+   ```promql
+   # Check if counter exists (value may be 0)
+   container_resources_disk_delay_seconds_total
+   ```
+
+2. **Label mismatch**: K8s identity uses `container_id` not separate `namespace`/`pod` labels. Use `label_replace()` to extract.
+
+3. **Large result sets**: Queries returning 100+ time series may hit output limits. Add label filters to narrow scope:
+   ```promql
+   container_info{container_id=~".*namespace-name.*"}
+   ```
+
+4. **Rate window too short**: Low-activity containers may show empty `rate()` over short windows. Increase window to `[15m]` or `[1h]`.
 
 ## Query Design Principles
 
