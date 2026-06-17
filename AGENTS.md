@@ -6,7 +6,7 @@
 
 - seeflow-metrics-skill: 是面向 Metrics 数据的 skill
 
-- seeflow-Logs-skill: 是面向 Logs 数据的 skill
+- seeflow-logs-skill: 是面向 Logs 数据的 skill
 
 - seeflow-o11y-skill: 综合性的可观测 skill
 

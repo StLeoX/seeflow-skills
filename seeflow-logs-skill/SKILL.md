@@ -18,9 +18,9 @@ Loki aggregates logs from all containers, indexed by labels (not full-text). See
 ```mermaid
 graph LR
     subgraph K8S["K8s Cluster"]
-        C["Containers<br/>stdout/stderr"] --> Promtail["Seeflow<br/>Agent"]
-        Promtail --> L["Loki"]
+        C["Containers<br/>file/stdio"] --> SA["Seeflow<br/>Agent"]
     end
+    SA --> L["Loki"]
     L -->|"HTTP API"| MCP["Loki<br/>MCP Server"]
     MCP -->|"6 MCP Tools"| Skill["seeflow<br/>logs-skill"]
 ```
